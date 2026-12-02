@@ -1,0 +1,86 @@
+name: Hitreno container
+
+on:
+  push:
+    tags: ["hitreno-v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: hitreno-container-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Hitreno/paseo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare image name and Dockerfile
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./package.json").version')"
+          prefix="hitreno-v${version}-"
+          iteration="${GITHUB_REF_NAME#"$prefix"}"
+          if [[ "$GITHUB_REF_NAME" != "$prefix"* || ! "$iteration" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Use a tag of the form ${prefix}1, ${prefix}2, etc."
+            exit 1
+          fi
+          echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#hitreno-v}" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          { cat docker/base/Dockerfile; printf '\n'; cat docker/Dockerfile.hitreno-tools; } > "$RUNNER_TEMP/Dockerfile.paseo"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ runner.temp }}/Dockerfile.paseo
+          platforms: linux/amd64
+          build-args: PASEO_VERSION=${{ steps.image.outputs.version }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          tags: ${{ steps.image.outputs.tag }}
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=hitreno-paseo
+          cache-to: type=gha,scope=hitreno-paseo,mode=max
+
+      - name: Smoke-test daemon and web client
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="$(docker run -d -p 127.0.0.1::6767 "$IMAGE")"
+          cleanup() {
+            if [ "$?" -ne 0 ]; then docker logs "$container" || true; fi
+            docker rm -f -v "$container" >/dev/null
+          }
+          trap cleanup EXIT
+          address="$(docker port "$container" 6767/tcp)"
+          curl --retry 30 --retry-connrefused --retry-delay 2 --fail --silent --show-error "http://$address/api/health"
+          curl --fail --silent --show-error "http://$address/" -o "$RUNNER_TEMP/paseo-index.html"
+          grep -q '_expo/static/js/web/' "$RUNNER_TEMP/paseo-index.html"
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish to GHCR
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          printf 'Image: `%s`\n' "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
