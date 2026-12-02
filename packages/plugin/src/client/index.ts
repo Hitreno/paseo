@@ -1,6 +1,8 @@
 export type {
   PluginHostProps,
   PluginHostNavigationActions,
+  PluginChatDraftNavigation,
+  PluginChatDraftTarget,
   PluginTab,
   PluginPanelProps,
   PluginWorkspacePanelParams,

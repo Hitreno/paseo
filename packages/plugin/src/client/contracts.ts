@@ -47,7 +47,16 @@ export interface PluginHostProps {
   };
 }
 
-export interface PluginHostNavigationActions {
+export type PluginChatDraftTarget =
+  | { kind: "project"; ref: ProjectRef; directory?: string; provider: string; replace?: boolean }
+  | { kind: "workspace"; ref: WorkspaceRef; provider: string };
+
+/** Opens a native composer without creating an agent until its first message is sent. */
+export interface PluginChatDraftNavigation {
+  openChatDraft?(target: PluginChatDraftTarget): void;
+}
+
+export interface PluginHostNavigationActions extends PluginChatDraftNavigation {
   readonly openAgent: (input: {
     readonly agentId: string;
     readonly serverId?: string;
@@ -118,7 +127,7 @@ export interface PluginSidebarItemContribution<Text extends PluginText = string>
 
 export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | "layout"> {
   active: { workspace: WorkspaceRef | null; agent: AgentRef | null };
-  navigation: {
+  navigation: PluginChatDraftNavigation & {
     openWorkspace(ref: WorkspaceRef): void;
     openAgent(ref: AgentRef): void;
     openTerminal(ref: TerminalRef): void;

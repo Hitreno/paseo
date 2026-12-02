@@ -9,14 +9,15 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { getIsElectron } from "@/constants/platform";
 import { createWorkspaceBrowser } from "@/desktop/browser/store";
 import { createPluginHostNavigation } from "./host-navigation-model";
+import { openPluginChatDraft } from "./chat-draft-navigation";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 
 export function usePluginHostNavigation(
   serverId: string,
 ): NonNullable<PluginSurfaceProps["navigation"]> {
   return useMemo(
-    () =>
-      createPluginHostNavigation(serverId, {
+    () => ({
+      ...createPluginHostNavigation(serverId, {
         browserAvailable: getIsElectron(),
         isHostRegistered: (targetServerId) =>
           getHostRuntimeStore()
@@ -32,6 +33,8 @@ export function usePluginHostNavigation(
             workspaceId,
           }),
       }),
+      openChatDraft: openPluginChatDraft,
+    }),
     [serverId],
   );
 }

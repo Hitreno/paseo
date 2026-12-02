@@ -34,7 +34,11 @@ import { ensureCheckoutStatus } from "@/git/checkout-status-cache";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { resolveTerminalProfiles } from "@getpaseo/protocol/terminal-profiles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import { resolveLaunchTarget, type LaunchTarget } from "@/new-workspace-launch/target";
+import {
+  CHAT_LAUNCH_TARGET,
+  resolveLaunchTarget,
+  type LaunchTarget,
+} from "@/new-workspace-launch/target";
 import { useTerminalComposerState } from "@/new-workspace-launch/composer-state";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import { runCreateTerminalWorkspace } from "./new-workspace-terminal";
@@ -193,6 +197,7 @@ interface NewWorkspaceScreenProps {
   projectId?: string;
   displayName?: string;
   draftId?: string;
+  chatProvider?: string;
 }
 
 // A terminal launch sends argv, not a message: there is nothing to attach and
@@ -230,6 +235,7 @@ function useWorkspaceIsolation(input: {
   canCreateWorktree: boolean;
   existingWorktrees: readonly ExistingWorktree[];
   projectDirectory: string | null;
+  initialIsolation?: "local";
 }): WorkspaceIsolationState {
   const { setup, supportsMultiplicity, canCreateWorktree, existingWorktrees } = input;
   // The last isolation choice is remembered alongside the other New Workspace
@@ -237,7 +243,7 @@ function useWorkspaceIsolation(input: {
   // the remembered default until the screen remounts.
   const { preferences } = useFormPreferences();
   const { manualIsolation, existingWorktreePath: chosenPath } = useNewWorkspaceSetupState(setup);
-  const isolation = manualIsolation ?? preferences.isolation ?? "local";
+  const isolation = manualIsolation ?? input.initialIsolation ?? preferences.isolation ?? "local";
   // A worktree that left the list (removed since it was chosen) is no choice.
   const existingWorktreePath =
     canCreateWorktree && existingWorktrees.some((worktree) => worktree.path === chosenPath)
@@ -937,12 +943,32 @@ function useNewWorkspaceInitialContext({
   };
 }
 
+function resolveDraftSourceDirectory(input: {
+  chatProvider?: string;
+  routeServerId?: string;
+  routeProjectId?: string;
+  routeDirectory?: string;
+  selectedServerId: string;
+  selectedProject: HostProjectListItem | null;
+  projectDirectory: string | null;
+}): string | null {
+  // Keep the clicked directory even if the project picker hydrates its root later.
+  const { selectedProject, selectedServerId } = input;
+  return input.chatProvider &&
+    selectedServerId === input.routeServerId &&
+    selectedProject &&
+    getHostProjectId(selectedProject, selectedServerId) === input.routeProjectId
+    ? (input.routeDirectory ?? input.projectDirectory)
+    : input.projectDirectory;
+}
+
 export function NewWorkspaceScreen({
   serverId,
   sourceDirectory: sourceDirectoryProp,
   projectId,
   displayName: displayNameProp,
   draftId,
+  chatProvider,
 }: NewWorkspaceScreenProps) {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -1018,8 +1044,12 @@ export function NewWorkspaceScreen({
   // daemon-side falls back to chat rather than leaving a dead selection.
   const [manualLaunchTarget, setManualLaunchTarget] = useState<LaunchTarget | null>(null);
   const launchTarget = useMemo(
-    () => resolveLaunchTarget(manualLaunchTarget ?? formPreferences.launchTarget, terminalProfiles),
-    [manualLaunchTarget, formPreferences.launchTarget, terminalProfiles],
+    () =>
+      resolveLaunchTarget(
+        manualLaunchTarget ?? (chatProvider ? CHAT_LAUNCH_TARGET : formPreferences.launchTarget),
+        terminalProfiles,
+      ),
+    [chatProvider, manualLaunchTarget, formPreferences.launchTarget, terminalProfiles],
   );
   const [terminalPromptText, setTerminalPromptText] = useState("");
   const {
@@ -1058,7 +1088,7 @@ export function NewWorkspaceScreen({
   const isConnected = useHostRuntimeIsConnected(selectedServerId);
   const {
     selectedProject,
-    selectedSourceDirectory,
+    selectedSourceDirectory: projectDirectory,
     projectPickerOptions,
     projectByOptionId,
     selectedProjectOptionId,
@@ -1071,6 +1101,15 @@ export function NewWorkspaceScreen({
     routeProjectContextViewKey,
     lastActiveProject,
     allowAllProjects: supportsWorkspaceMultiplicity,
+  });
+  const selectedSourceDirectory = resolveDraftSourceDirectory({
+    chatProvider,
+    routeServerId: serverId,
+    routeProjectId: projectId,
+    routeDirectory: sourceDirectoryProp,
+    selectedServerId,
+    selectedProject,
+    projectDirectory,
   });
   const projectIconTargets = useMemo(
     () => buildNewWorkspaceProjectIconTargets(projects, selectedServerId),
@@ -1093,7 +1132,16 @@ export function NewWorkspaceScreen({
       serverId: selectedServerId,
       workspaceDirectory: workspace?.workspaceDirectory ?? null,
       sourceDirectory: selectedSourceDirectory,
-      initialSetup: forkDraftSetup?.setup,
+      initialSetup: chatProvider
+        ? {
+            provider: chatProvider,
+            cwd: selectedSourceDirectory ?? "",
+            modeId: null,
+            model: null,
+            thinkingOptionId: null,
+            providerOptions: {},
+          }
+        : forkDraftSetup?.setup,
     }),
   });
   const composerState = chatDraft.composerState;
@@ -1170,6 +1218,7 @@ export function NewWorkspaceScreen({
     canCreateWorktree,
     existingWorktrees,
     projectDirectory: selectedSourceDirectory,
+    initialIsolation: chatProvider ? "local" : undefined,
   });
 
   const {
