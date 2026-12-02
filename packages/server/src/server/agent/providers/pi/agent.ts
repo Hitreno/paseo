@@ -136,6 +136,7 @@ const QUESTION_RESPONSE_HEADER = "Response";
 export const PiProviderOptionsSchema = z
   .object({
     sessionDir: z.string().min(1).optional(),
+    mcpMode: z.enum(["auto", "adapter"]).default("auto"),
     rpcTimeoutMs: z.number().int().positive().default(DEFAULT_PI_RPC_TIMEOUT_MS),
     extensionTimeoutMs: z.number().int().positive().default(DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS),
   })
@@ -2767,6 +2768,7 @@ export class PiRpcAgentClient implements AgentClient {
       { cwd: config.cwd, env: mcpEnv, wrap },
       config.mcpServers,
       runtime,
+      providerOptions.mcpMode,
     );
     const mcpConfigFile = mcp?.kind === "adapter" ? mcp.configFile : null;
     const paseoExtension = createPiPaseoExtensionFile({
@@ -2836,6 +2838,7 @@ export class PiRpcAgentClient implements AgentClient {
       { cwd: processCwd, env: mcpEnv, wrap: launchContext?.wrap },
       resumeConfig.config.mcpServers,
       runtime,
+      providerOptions.mcpMode,
     );
     const mcpConfigFile = mcp?.kind === "adapter" ? mcp.configFile : null;
     const paseoExtension = createPiPaseoExtensionFile({
@@ -3038,12 +3041,13 @@ export class PiRpcAgentClient implements AgentClient {
     probe: Pick<PiStartSessionInput, "cwd" | "env" | "wrap">,
     servers: Record<string, McpServerConfig> | undefined,
     runtime: PiRuntime,
+    mode: z.infer<typeof PiProviderOptionsSchema>["mcpMode"],
   ): Promise<PiMcpInjection | null> {
     if (!servers || Object.keys(servers).length === 0) {
       return null;
     }
     const { env } = probe;
-    const mcpSupport = await this.detectMcpSupport(probe, runtime);
+    const mcpSupport = mode === "adapter" ? mode : await this.detectMcpSupport(probe, runtime);
     if (mcpSupport === "builtin") {
       return { kind: "builtin", servers: toPiBuiltinMcpServers(servers) };
     }

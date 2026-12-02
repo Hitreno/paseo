@@ -4062,6 +4062,37 @@ describe("PiRpcAgentClient", () => {
     expect(await readRegisteredMcpServers(actualLaunch.extensionPaths[0]!)).toEqual({});
   });
 
+  test("explicit adapter mode skips probing on create and resume", async () => {
+    const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+    const pi = new FakePi();
+    const client = createClient(pi);
+    const paseo = {
+      type: "http" as const,
+      url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+      headers: { Authorization: "Bearer token" },
+    };
+    const options = { providerOptions: { mcpMode: "adapter" }, mcpServers: { paseo } };
+    const env = { PI_CODING_AGENT_DIR: agentDir };
+    const assertAdapterLaunch = (launchCount: number) => {
+      expect(pi.recordedLaunches).toHaveLength(launchCount);
+      const args = pi.recordedLaunches.at(-1)!.argv;
+      expect(args).toContain("--mcp-config");
+      const config = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"));
+      expect(config.mcpServers.paseo).toMatchObject({ url: paseo.url, headers: paseo.headers });
+    };
+    const created = await client.createSession(createConfig(options), { env });
+    onTestFinished(() => created.close());
+    assertAdapterLaunch(1);
+    const persistence = created.describePersistence()!;
+    await created.close();
+
+    const resumed = await client.resumeSession(persistence, options, { env });
+    onTestFinished(() => resumed.close());
+    assertAdapterLaunch(2);
+    expect(pi.recordedLaunches.at(-1)!.session).toBe(persistence.nativeHandle);
+  });
+
   test.each([
     { name: "legacy", config: { type: "sse" as const, url: "https://example.com/sse" } },
     { name: "foo.bar", config: { type: "http" as const, url: "https://example.com/mcp" } },
