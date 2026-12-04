@@ -1,0 +1,114 @@
+From 50cd7d8073f5398ededb55f07b9c0f2e5cb1426d Mon Sep 17 00:00:00 2001
+From: Hitreno <me@hitreno.ru>
+Date: Wed, 2 Dec 2026 07:33:50 +0000
+Subject: [PATCH] Allow explicit Pi MCP adapter mode
+
+---
+ .../server/agent/providers/pi/agent.test.ts   | 31 +++++++++++++++++++
+ .../src/server/agent/providers/pi/agent.ts    |  6 +++-
+ public-docs/supported-providers/pi.md         |  4 +++
+ 3 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/packages/server/src/server/agent/providers/pi/agent.test.ts b/packages/server/src/server/agent/providers/pi/agent.test.ts
+index c330d63c5..7c823f759 100644
+--- a/packages/server/src/server/agent/providers/pi/agent.test.ts
++++ b/packages/server/src/server/agent/providers/pi/agent.test.ts
+@@ -4062,6 +4062,37 @@ describe("PiRpcAgentClient", () => {
+     expect(await readRegisteredMcpServers(actualLaunch.extensionPaths[0]!)).toEqual({});
+   });
+ 
++  test("explicit adapter mode skips probing on create and resume", async () => {
++    const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
++    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
++    const pi = new FakePi();
++    const client = createClient(pi);
++    const paseo = {
++      type: "http" as const,
++      url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
++      headers: { Authorization: "Bearer token" },
++    };
++    const options = { providerOptions: { mcpMode: "adapter" }, mcpServers: { paseo } };
++    const env = { PI_CODING_AGENT_DIR: agentDir };
++    const assertAdapterLaunch = (launchCount: number) => {
++      expect(pi.recordedLaunches).toHaveLength(launchCount);
++      const args = pi.recordedLaunches.at(-1)!.argv;
++      expect(args).toContain("--mcp-config");
++      const config = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"));
++      expect(config.mcpServers.paseo).toMatchObject({ url: paseo.url, headers: paseo.headers });
++    };
++    const created = await client.createSession(createConfig(options), { env });
++    onTestFinished(() => created.close());
++    assertAdapterLaunch(1);
++    const persistence = created.describePersistence()!;
++    await created.close();
++
++    const resumed = await client.resumeSession(persistence, options, { env });
++    onTestFinished(() => resumed.close());
++    assertAdapterLaunch(2);
++    expect(pi.recordedLaunches.at(-1)!.session).toBe(persistence.nativeHandle);
++  });
++
+   test.each([
+     { name: "legacy", config: { type: "sse" as const, url: "https://example.com/sse" } },
+     { name: "foo.bar", config: { type: "http" as const, url: "https://example.com/mcp" } },
+diff --git a/packages/server/src/server/agent/providers/pi/agent.ts b/packages/server/src/server/agent/providers/pi/agent.ts
+index b96bb371d..e5f77c1f9 100644
+--- a/packages/server/src/server/agent/providers/pi/agent.ts
++++ b/packages/server/src/server/agent/providers/pi/agent.ts
+@@ -136,6 +136,7 @@ const QUESTION_RESPONSE_HEADER = "Response";
+ export const PiProviderOptionsSchema = z
+   .object({
+     sessionDir: z.string().min(1).optional(),
++    mcpMode: z.enum(["auto", "adapter"]).default("auto"),
+     rpcTimeoutMs: z.number().int().positive().default(DEFAULT_PI_RPC_TIMEOUT_MS),
+     extensionTimeoutMs: z.number().int().positive().default(DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS),
+   })
+@@ -2767,6 +2768,7 @@ export class PiRpcAgentClient implements AgentClient {
+       { cwd: config.cwd, env: mcpEnv, wrap },
+       config.mcpServers,
+       runtime,
++      providerOptions.mcpMode,
+     );
+     const mcpConfigFile = mcp?.kind === "adapter" ? mcp.configFile : null;
+     const paseoExtension = createPiPaseoExtensionFile({
+@@ -2836,6 +2838,7 @@ export class PiRpcAgentClient implements AgentClient {
+       { cwd: processCwd, env: mcpEnv, wrap: launchContext?.wrap },
+       resumeConfig.config.mcpServers,
+       runtime,
++      providerOptions.mcpMode,
+     );
+     const mcpConfigFile = mcp?.kind === "adapter" ? mcp.configFile : null;
+     const paseoExtension = createPiPaseoExtensionFile({
+@@ -3038,12 +3041,13 @@ export class PiRpcAgentClient implements AgentClient {
+     probe: Pick<PiStartSessionInput, "cwd" | "env" | "wrap">,
+     servers: Record<string, McpServerConfig> | undefined,
+     runtime: PiRuntime,
++    mode: z.infer<typeof PiProviderOptionsSchema>["mcpMode"],
+   ): Promise<PiMcpInjection | null> {
+     if (!servers || Object.keys(servers).length === 0) {
+       return null;
+     }
+     const { env } = probe;
+-    const mcpSupport = await this.detectMcpSupport(probe, runtime);
++    const mcpSupport = mode === "adapter" ? mode : await this.detectMcpSupport(probe, runtime);
+     if (mcpSupport === "builtin") {
+       return { kind: "builtin", servers: toPiBuiltinMcpServers(servers) };
+     }
+diff --git a/public-docs/supported-providers/pi.md b/public-docs/supported-providers/pi.md
+index 6ac68e549..3413f2751 100644
+--- a/public-docs/supported-providers/pi.md
++++ b/public-docs/supported-providers/pi.md
+@@ -25,6 +25,10 @@ Pi appears in Paseo when the daemon can launch `pi`. If `pi` is outside your dae
+ - Pi has no permission modes, so Paseo shows no mode selector for a Pi agent.
+ - Paseo can import sessions that you started in a terminal. It reads them from `~/.pi/agent/sessions`, or from the session directory that you configured in Pi.
+ 
++## MCP adapter mode
++
++Paseo normally starts a short-lived Pi process to detect how Pi accepts MCP servers. If your Pi installation uses `pi-mcp-adapter`, set `agents.providers.pi.options.mcpMode` to `"adapter"` in the daemon configuration to skip that probe on creation and resume. This keeps the injected MCP tools. Leave the option unset or use `"auto"` for built-in MCP or when you are unsure which implementation Pi uses.
++
+ ## Timeouts
+ 
+ Paseo waits 60 seconds for Pi to answer a control request, such as a request for the model list. If Pi needs longer on your host, raise `rpcTimeoutMs` in [Provider options](/docs/custom-providers#provider-options).
+-- 
+2.39.5
+

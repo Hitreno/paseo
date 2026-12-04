@@ -1,0 +1,77 @@
+# Build fragment for the downstream tools image. The build context must include docker/hitreno.
+USER root
+
+
+RUN --mount=type=cache,id=paseo-npm,target=/var/cache/npm \
+    npm install -g --cache /var/cache/npm --prefer-online \
+        @anthropic-ai/claude-code \
+    && claude --version
+
+RUN --mount=type=cache,id=paseo-npm,target=/var/cache/npm \
+    --mount=type=bind,source=docker/hitreno,target=/tmp/hitreno \
+    set -eu; \
+    pi_version="$(tr -d '\n' < /tmp/hitreno/pi-version)"; \
+    npm install -g --cache /var/cache/npm --prefer-online \
+        --ignore-scripts "@earendil-works/pi-coding-agent@$pi_version"; \
+    bash /tmp/hitreno/apply-patches.sh pi "$(npm root -g)/@earendil-works/pi-coding-agent"; \
+    pi --version
+
+RUN --mount=type=cache,id=paseo-apt,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=paseo-apt-lists,target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+    && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ripgrep \
+        pandoc libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils qpdf ghostscript \
+        python3 python3-venv fontconfig fonts-dejavu fonts-liberation fonts-noto-core \
+        fonts-crosextra-carlito fonts-crosextra-caladea \
+        ca-certificates wget \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && wget -nv -O /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+    && chmod 0644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends gh \
+    && gosu paseo gh --version
+
+RUN --mount=type=cache,id=paseo-pip,target=/var/cache/pip \
+    python3 -m venv /opt/paseo-venv \
+    && /opt/paseo-venv/bin/python -m pip install \
+        --cache-dir /var/cache/pip \
+        pypdf pymupdf reportlab pdfplumber openpyxl pandas xlsxwriter \
+        python-docx python-pptx pillow matplotlib lxml
+
+RUN --mount=type=cache,id=paseo-npm,target=/var/cache/npm \
+    npm install --prefix /opt/documents-node \
+        --cache /var/cache/npm --prefer-online \
+        docx pptxgenjs exceljs pdf-lib
+
+ENV PATH="/opt/paseo-venv/bin:$PATH"
+
+ENV DOCS_PYTHON=/opt/paseo-venv/bin/python
+
+ENV NODE_PATH=/opt/documents-node/node_modules
+
+RUN gosu paseo env HOME=/tmp node --input-type=module <<'OFFICE_CHECK'
+
+import { mkdtemp, rm } from "node:fs/promises";
+
+import { createBashTool } from "/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
+
+
+const directory = await mkdtemp("/tmp/paseo-office-");
+
+try {
+    const result = await createBashTool(directory).execute("office-smoke", {
+        command: "set -eu\ntest \"$(id -u)\" = 1000\npandoc --version\nsoffice --version\npdftoppm -v\nqpdf --version\ngs --version\nfc-list :lang=ru > fonts.txt\ntest -s fonts.txt\n\"$DOCS_PYTHON\" -m pip check\n\"$DOCS_PYTHON\" -c 'import pypdf, pymupdf, reportlab, pdfplumber, openpyxl, pandas, xlsxwriter, docx, pptx, PIL, matplotlib, lxml; print(\"Python OK\")'\nnode -e 'for (const m of [\"docx\",\"pptxgenjs\",\"exceljs\",\"pdf-lib\"]) require(m); console.log(\"Node OK\")'\n\"$DOCS_PYTHON\" - <<'PY'\nfrom docx import Document\nfrom openpyxl import Workbook\nfrom pptx import Presentation\nfrom reportlab.pdfgen import canvas\nfrom PIL import Image\n\ntext = \"Проверка документов\"\ndocument = Document()\ndocument.add_paragraph(text)\ndocument.save(\"writer.docx\")\n\nbook = Workbook()\nbook.active[\"A1\"] = text\nbook.save(\"calc.xlsx\")\n\nslides = Presentation()\nslide = slides.slides.add_slide(slides.slide_layouts[0])\nslide.shapes.title.text = text\nslides.save(\"impress.pptx\")\n\npdf = canvas.Canvas(\"native.pdf\")\npdf.drawString(72, 720, \"Paseo PDF\")\npdf.save()\nPY\nsoffice -env:UserInstallation=file://\"$PWD/lo-profile\" --headless --convert-to pdf --outdir \"$PWD\" writer.docx calc.xlsx impress.pptx\nfor name in writer calc impress native; do\n    qpdf --check \"$name.pdf\"\n    pdftoppm -f 1 -l 1 -r 72 -png -singlefile \"$name.pdf\" \"$name\"\n    test -s \"$name.png\"\ndone\nfor name in writer calc impress; do\n    pdftotext \"$name.pdf\" \"$name.txt\"\n    grep -F 'Проверка документов' \"$name.txt\"\ndone\n\"$DOCS_PYTHON\" - <<'PY'\nfrom PIL import Image\nfor name in (\"writer\", \"calc\", \"impress\", \"native\"):\n    with Image.open(name + \".png\") as page:\n        assert page.width > 100 and page.height > 100\n        assert page.convert(\"L\").getextrema()[0] < 225, name\nPY\necho OFFICE_SMOKE_OK",
+        timeout: 100
+    });
+    const output = result.content.map(item => item.text ?? "").join("\n");
+    console.log(output);
+    if (!output.includes("OFFICE_SMOKE_OK")) throw new Error("Office smoke test did not finish");
+} finally {
+    await rm(directory, { recursive: true, force: true });
+}
+
+OFFICE_CHECK

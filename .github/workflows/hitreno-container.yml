@@ -1,0 +1,143 @@
+name: Hitreno Paseo base image
+
+on:
+  push:
+    tags: ["hitreno-v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: hitreno-container-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Hitreno/paseo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Prepare patched Paseo source
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/paseo-source"
+          bash docker/hitreno/prepare-paseo.sh "$source_dir"
+          echo "path=$source_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare base image name
+        id: image
+        working-directory: ${{ steps.source.outputs.path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./package.json").version')"
+          prefix="hitreno-v${version}-"
+          iteration="${GITHUB_REF_NAME#"$prefix"}"
+          if [[ "$GITHUB_REF_NAME" != "$prefix"* || ! "$iteration" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Use a tag of the form ${prefix}1, ${prefix}2, etc."
+            exit 1
+          fi
+          echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#hitreno-v}-base" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Verify Pi package patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          pi_version=$(<docker/hitreno/pi-version)
+          pi_prefix="$RUNNER_TEMP/hitreno-pi"
+          npm install --prefix "$pi_prefix" --no-audit --no-fund --ignore-scripts \
+            "@earendil-works/pi-coding-agent@$pi_version"
+          bash docker/hitreno/apply-patches.sh pi \
+            "$pi_prefix/node_modules/@earendil-works/pi-coding-agent"
+          "$pi_prefix/node_modules/.bin/pi" --version
+
+      - name: Test patched Paseo providers
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_dir="$RUNNER_TEMP/paseo-test-source"
+          bash docker/hitreno/prepare-paseo.sh "$test_dir"
+          cd "$test_dir"
+          # The source archive has no .git directory for Lefthook.
+          npm pkg delete scripts.prepare
+          npm ci --no-audit --no-fund
+          npm run build:server-deps
+          npx --no-install vitest run --bail=1 \
+            packages/server/src/server/agent/providers/jsonl-rpc-process.test.ts \
+            packages/server/src/server/agent/providers/pi/cli-runtime.test.ts \
+            packages/server/src/server/agent/providers/pi/agent.test.ts
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ${{ steps.source.outputs.path }}
+          file: ${{ steps.source.outputs.path }}/docker/base/Dockerfile
+          platforms: linux/amd64
+          build-args: PASEO_VERSION=${{ steps.image.outputs.version }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          tags: ${{ steps.image.outputs.tag }}
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=hitreno-paseo
+          cache-to: type=gha,scope=hitreno-paseo,mode=max
+
+      - name: Smoke-test daemon and web client
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_password="$(openssl rand -hex 32)"
+          container="$(docker run -d -p 127.0.0.1::6767 \
+            -e PASEO_PASSWORD="$smoke_password" -e PASEO_RELAY_ENABLED=false "$IMAGE")"
+          cleanup() {
+            if [ "$?" -ne 0 ]; then docker logs "$container" || true; fi
+            docker rm -f -v "$container" >/dev/null
+          }
+          trap cleanup EXIT
+          address="$(docker port "$container" 6767/tcp)"
+          # Docker can reset connections while the daemon is still starting.
+          health="http://$address/api/health"
+          for attempt in {1..60}; do
+            if curl --max-time 2 --fail --silent "$health" > /dev/null; then
+              break
+            fi
+            if [[ "$attempt" == 60 || "$(docker inspect -f '{{.State.Running}}' "$container")" != true ]]; then
+              echo '::error::Paseo did not become healthy'
+              exit 1
+            fi
+            sleep 2
+          done
+          curl --fail --silent --show-error "http://$address/" -o "$RUNNER_TEMP/paseo-index.html"
+          grep -q '_expo/static/js/web/' "$RUNNER_TEMP/paseo-index.html"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish to GHCR
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          printf 'Image: `%s`\n' "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
