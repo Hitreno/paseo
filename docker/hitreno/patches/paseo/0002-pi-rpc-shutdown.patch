@@ -1,0 +1,128 @@
+diff --git a/packages/server/src/server/agent/providers/jsonl-rpc-process.test.ts b/packages/server/src/server/agent/providers/jsonl-rpc-process.test.ts
+index 141b8f36f02ac4319ad5b64483456133bfb56b54..e1b56d628b76c85bf1c211d6a5c3f7135647b491 100644
+--- a/packages/server/src/server/agent/providers/jsonl-rpc-process.test.ts
++++ b/packages/server/src/server/agent/providers/jsonl-rpc-process.test.ts
+@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
+ import { EventEmitter } from "node:events";
+ import { PassThrough } from "node:stream";
+ import pino from "pino";
+-import { describe, expect, test } from "vitest";
++import { describe, expect, test, vi } from "vitest";
+ 
+ import { JsonlRpcProcess, type JsonlRpcExit } from "./jsonl-rpc-process.js";
+ 
+@@ -242,6 +242,27 @@ describe("JsonlRpcProcess", () => {
+     });
+   });
+ 
++  test("defaults to two seconds after SIGTERM before sending SIGKILL", async () => {
++    vi.useFakeTimers();
++    try {
++      const child = createInMemoryChildProcess();
++      const kill = child.kill.bind(child);
++      const signalChild = vi.spyOn(child, "kill").mockImplementation((signal) => {
++        return signal === "SIGTERM" ? true : kill(signal);
++      });
++      const closing = startProcess({ child }).close();
++
++      await vi.advanceTimersByTimeAsync(1_999);
++      expect(signalChild.mock.calls).toEqual([["SIGTERM"]]);
++
++      await vi.advanceTimersByTimeAsync(1);
++      await closing;
++      expect(signalChild.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
++    } finally {
++      vi.useRealTimers();
++    }
++  });
++
+   test("rejects pending requests while shutting down the child process", async () => {
+     const transport = startProcess();
+     await transport.request({ type: "echo", value: "ready" });
+diff --git a/packages/server/src/server/agent/providers/jsonl-rpc-process.ts b/packages/server/src/server/agent/providers/jsonl-rpc-process.ts
+index c37b2a78443d6c340a1586fc706344355e66d490..34b273aab88d30aae1a86a906f2e5fe83d679c6f 100644
+--- a/packages/server/src/server/agent/providers/jsonl-rpc-process.ts
++++ b/packages/server/src/server/agent/providers/jsonl-rpc-process.ts
+@@ -53,6 +53,7 @@ export interface JsonlRpcProcessOptions {
+   logger: Logger;
+   diagnosticName?: string;
+   defaultRequestTimeoutMs?: number;
++  gracefulShutdownTimeoutMs?: number;
+   spawn?: (launch: JsonlRpcLaunch) => ChildProcessWithoutNullStreams;
+ }
+ 
+@@ -250,12 +251,14 @@ export class JsonlRpcProcess {
+     } catch {
+       // Ignore cleanup races.
+     }
++    const gracefulTimeoutMs =
++      this.options.gracefulShutdownTimeoutMs ?? GRACEFUL_SHUTDOWN_TIMEOUT_MS;
+     const result = await terminateWithTreeKill(this.child, {
+-      gracefulTimeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
++      gracefulTimeoutMs,
+       forceTimeoutMs: FORCE_SHUTDOWN_TIMEOUT_MS,
+       onForceSignal: () => {
+         this.options.logger.warn(
+-          { timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS },
++          { timeoutMs: gracefulTimeoutMs },
+           `${this.diagnosticName} process did not exit after SIGTERM; sending SIGKILL`,
+         );
+       },
+diff --git a/packages/server/src/server/agent/providers/pi/cli-runtime.test.ts b/packages/server/src/server/agent/providers/pi/cli-runtime.test.ts
+index 1e330e6130386c816d4dd0ef4b336f2ccf85c4c2..5a56584c243adf5c43f3f356f062f739d6d80873 100644
+--- a/packages/server/src/server/agent/providers/pi/cli-runtime.test.ts
++++ b/packages/server/src/server/agent/providers/pi/cli-runtime.test.ts
+@@ -445,6 +445,32 @@ describe("PiCliRuntime", () => {
+     expect(child.killedSignals).toContain("SIGTERM");
+   });
+ 
++  test("gives Pi 15 seconds after SIGTERM before sending SIGKILL", async () => {
++    vi.useFakeTimers();
++    try {
++      const child = createPiChild();
++      const kill = child.kill.bind(child);
++      child.kill = (signal) => {
++        if (signal === "SIGTERM") {
++          child.killedSignals.push(signal);
++          return true;
++        }
++        return kill(signal);
++      };
++      const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
++      const closing = session.close();
++
++      await vi.advanceTimersByTimeAsync(14_999);
++      expect(child.killedSignals).toEqual(["SIGTERM"]);
++
++      await vi.advanceTimersByTimeAsync(1);
++      await closing;
++      expect(child.killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
++    } finally {
++      vi.useRealTimers();
++    }
++  });
++
+   test("queues a prompt that arrives while Pi runs a turn it started itself", async () => {
+     // Pi starts runs on its own (an extension message, a background result) and reports
+     // them only at agent_start. Until then it rejects a prompt without streamingBehavior.
+diff --git a/packages/server/src/server/agent/providers/pi/cli-runtime.ts b/packages/server/src/server/agent/providers/pi/cli-runtime.ts
+index c0f7efd9e2600347f808df535828be1905c58e4b..110ca6a7cadf04a05ad54a778fb1e0921c8711ae 100644
+--- a/packages/server/src/server/agent/providers/pi/cli-runtime.ts
++++ b/packages/server/src/server/agent/providers/pi/cli-runtime.ts
+@@ -30,6 +30,8 @@ const DEFAULT_PI_COMMAND: [string, ...string[]] = [
+   process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi",
+ ];
+ const DEFAULT_COMMANDS_RPC_NAME = "get_commands";
++// Pi waits for extension shutdown hooks, which may need to finish a memory summary.
++const PI_RPC_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 15_000;
+ 
+ export interface PiCliRuntimeOptions {
+   logger: Logger;
+@@ -75,6 +77,7 @@ export class PiCliRuntime implements PiRuntime {
+       logger: this.options.logger,
+       diagnosticName: "Pi RPC",
+       defaultRequestTimeoutMs: this.options.requestTimeoutMs,
++      gracefulShutdownTimeoutMs: PI_RPC_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+       ...(spawn ? { spawn: () => spawn(launch) } : {}),
+     };
+     const process = new JsonlRpcProcess(processOptions);

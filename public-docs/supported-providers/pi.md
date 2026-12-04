@@ -25,10 +25,6 @@ Pi appears in Paseo when the daemon can launch `pi`. If `pi` is outside your dae
 - Pi has no permission modes, so Paseo shows no mode selector for a Pi agent.
 - Paseo can import sessions that you started in a terminal. It reads them from `~/.pi/agent/sessions`, or from the session directory that you configured in Pi.
 
-## MCP adapter mode
-
-Paseo normally starts a short-lived Pi process to detect how Pi accepts MCP servers. If your Pi installation uses `pi-mcp-adapter`, set `agents.providers.pi.options.mcpMode` to `"adapter"` in the daemon configuration to skip that probe on creation and resume. This keeps the injected MCP tools. Leave the option unset or use `"auto"` for built-in MCP or when you are unsure which implementation Pi uses.
-
 ## Timeouts
 
 Paseo waits 60 seconds for Pi to answer a control request, such as a request for the model list. If Pi needs longer on your host, raise `rpcTimeoutMs` in [Provider options](/docs/custom-providers#provider-options).

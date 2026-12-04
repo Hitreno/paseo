@@ -21,9 +21,20 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Prepare patched Paseo source
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/paseo-source"
+          bash docker/hitreno/prepare-paseo.sh "$source_dir"
+          echo "path=$source_dir" >> "$GITHUB_OUTPUT"
 
       - name: Prepare base image name
         id: image
+        working-directory: ${{ steps.source.outputs.path }}
         shell: bash
         run: |
           set -euo pipefail
@@ -37,12 +48,46 @@ jobs:
           echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#hitreno-v}-base" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Verify Pi package patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          pi_version=$(<docker/hitreno/pi-version)
+          pi_prefix="$RUNNER_TEMP/hitreno-pi"
+          npm install --prefix "$pi_prefix" --no-audit --no-fund --ignore-scripts \
+            "@earendil-works/pi-coding-agent@$pi_version"
+          bash docker/hitreno/apply-patches.sh pi \
+            "$pi_prefix/node_modules/@earendil-works/pi-coding-agent"
+          "$pi_prefix/node_modules/.bin/pi" --version
+
+      - name: Test patched Paseo providers
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_dir="$RUNNER_TEMP/paseo-test-source"
+          bash docker/hitreno/prepare-paseo.sh "$test_dir"
+          cd "$test_dir"
+          # The source archive has no .git directory for Lefthook.
+          npm pkg delete scripts.prepare
+          npm ci --no-audit --no-fund
+          npm run build:server-deps
+          npx --no-install vitest run --bail=1 \
+            packages/server/src/server/agent/providers/jsonl-rpc-process.test.ts \
+            packages/server/src/server/agent/providers/pi/cli-runtime.test.ts \
+            packages/server/src/server/agent/providers/pi/agent.test.ts
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: .
-          file: docker/base/Dockerfile
+          context: ${{ steps.source.outputs.path }}
+          file: ${{ steps.source.outputs.path }}/docker/base/Dockerfile
           platforms: linux/amd64
           build-args: PASEO_VERSION=${{ steps.image.outputs.version }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}

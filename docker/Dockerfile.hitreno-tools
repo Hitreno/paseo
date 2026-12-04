@@ -1,4 +1,4 @@
-# Appended to docker/base/Dockerfile by the Hitreno container workflow.
+# Build fragment for the downstream tools image. The build context must include docker/hitreno.
 USER root
 
 
@@ -8,9 +8,13 @@ RUN --mount=type=cache,id=paseo-npm,target=/var/cache/npm \
     && claude --version
 
 RUN --mount=type=cache,id=paseo-npm,target=/var/cache/npm \
+    --mount=type=bind,source=docker/hitreno,target=/tmp/hitreno \
+    set -eu; \
+    pi_version="$(tr -d '\n' < /tmp/hitreno/pi-version)"; \
     npm install -g --cache /var/cache/npm --prefer-online \
-        --ignore-scripts @earendil-works/pi-coding-agent@1.6.1 \
-    && pi --version
+        --ignore-scripts "@earendil-works/pi-coding-agent@$pi_version"; \
+    bash /tmp/hitreno/apply-patches.sh pi "$(npm root -g)/@earendil-works/pi-coding-agent"; \
+    pi --version
 
 RUN --mount=type=cache,id=paseo-apt,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=paseo-apt-lists,target=/var/lib/apt/lists,sharing=locked \

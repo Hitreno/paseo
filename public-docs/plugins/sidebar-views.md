@@ -71,13 +71,6 @@ The view renders once across connected hosts. `active.workspace` and `active.age
 `openProject` starts the new workspace flow. Navigation closes the compact sidebar. Call
 `dismiss()` after navigation you implement yourself.
 
-When available, `navigation.openChatDraft` opens the native chat composer with a preselected
-provider without starting an agent. Pass `{ kind: "project", ref, provider }` to open a new
-workspace draft (optionally specify `directory`), or `{ kind: "workspace", ref, provider }`
-to open a draft tab in an existing workspace. The agent starts on the first send. The same
-optional action is available on navigable plugin surfaces; pass `replace: true` on a project
-target to replace a temporary screen. Feature-detect `openChatDraft` for older clients.
-
 ## Query refs, read each row
 
 `useWorkspaces`, `useAgents`, `useProjects` and `useTerminals` return immutable arrays of refs.

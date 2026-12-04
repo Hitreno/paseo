@@ -16,7 +16,6 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import type { Theme } from "@/styles/theme";
-import { openPluginChatDraft } from "../chat-draft-navigation";
 import { createPluginClientStateSource } from "../client-state/source";
 import { entityRefs } from "../client-state/refs";
 import { PluginEnvironmentProvider } from "../popover";
@@ -96,10 +95,6 @@ function SidebarView({
   );
   const navigation = useMemo<PluginSidebarViewProps["navigation"]>(
     () => ({
-      openChatDraft(target) {
-        openPluginChatDraft(target);
-        dismiss();
-      },
       openWorkspace(ref) {
         navigateToWorkspace({ serverId: ref.hostId, workspaceId: ref.id });
         dismiss();

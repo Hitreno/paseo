@@ -2,9 +2,7 @@ import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import {
-  expectNewWorkspaceDraft,
   expectNewWorkspaceProjectSelected,
-  fillNewWorkspaceDraft,
   openGlobalNewWorkspaceComposer,
 } from "../support/helpers/new-workspace";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
@@ -172,28 +170,6 @@ test.describe("New workspace preselects the open workspace's project", () => {
   test.afterEach(async () => {
     await projectA?.cleanup();
     await projectB?.cleanup();
-  });
-
-  test("a project chat draft accepts text before creating a workspace or agent", async ({
-    page,
-  }) => {
-    const { entries: workspaces } = await projectA.client.fetchWorkspaces();
-    const { entries: agents } = await projectA.client.fetchAgents();
-    await page.goto(
-      buildNewWorkspaceRoute({
-        serverId: getServerId(),
-        projectId: projectA.projectId,
-        sourceDirectory: projectA.repoPath,
-        displayName: projectA.projectDisplayName,
-        draftId: "plugin-chat-draft",
-        chatProvider: "mock",
-      }),
-    );
-    await expectNewWorkspaceProjectSelected(page, projectA.projectDisplayName);
-    await fillNewWorkspaceDraft(page, "Typed before starting the agent");
-    await expectNewWorkspaceDraft(page, "Typed before starting the agent");
-    expect((await projectA.client.fetchWorkspaces()).entries).toHaveLength(workspaces.length);
-    expect((await projectA.client.fetchAgents()).entries).toHaveLength(agents.length);
   });
 
   test("Cmd+N preselects the project you are looking at", async ({ page }) => {
